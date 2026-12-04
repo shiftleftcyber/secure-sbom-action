@@ -1,10 +1,13 @@
 name: 'Secure SBOM Action'
-description: 'Sign and verify SBOMs & Digests using the SecureSBOM API'
+description: 'Sign and verify SBOMs, digests and SBOM attestations using the SecureSBOM API'
 author: 'ShiftLeftCyber'
 
 inputs:
   secure_sbom_signing_key_id:
-    description: 'Preferred. Key ID used for signing or verifying.'
+    description: |
+      Preferred. Key ID used for signing or verifying.
+      For sign_attestation and verify_attestation, use an attestation key
+      (key_type "attestation"); a standard signing key is rejected.
     required: true
 
   key_id:
@@ -27,6 +30,8 @@ inputs:
         sign_sbom         - Sign an SBOM
         verify_sbom       - Verify a signed SBOM
         sign_digest       - Sign a base64-encoded SHA256 digest
+        sign_attestation  - Sign an SBOM together with the digest of the artifact it describes
+        verify_attestation - Verify an attestation against the artifact you have
 
       Aliases supported for backwards compatibility:
         sign
@@ -47,6 +52,7 @@ inputs:
         verify_sbom
         sign
         verify
+        sign_attestation (the unsigned SBOM to attest)
     required: false
 
   digest:
@@ -70,6 +76,52 @@ inputs:
       Example:
         sha256
 
+  artifact_file:
+    description: |
+      Path to the artifact the SBOM describes (a JAR, binary, archive, ...).
+      Its SHA-256 is used as the attestation subject digest (sign_attestation)
+      or the expected digest (verify_attestation).
+
+      Use instead of attestation_subject_digest / expected_digest.
+    required: false
+
+  attestation_subject_name:
+    description: |
+      sign_attestation: the artifact name, such as an image reference or file
+      name. Defaults to the file name of artifact_file.
+    required: false
+
+  attestation_subject_digest:
+    description: |
+      sign_attestation: the artifact's SHA-256 as 64 hex characters (for
+      example a container image digest). Use instead of artifact_file.
+    required: false
+
+  expected_digest:
+    description: |
+      verify_attestation: the SHA-256 of the artifact you are about to use,
+      as 64 hex characters, computed yourself. Use instead of artifact_file.
+    required: false
+
+  attestation_file:
+    description: |
+      sign_attestation: where to write the attestation (default:
+      <sbom name>.attestation.json next to sbom_file).
+      verify_attestation: the attestation to verify (required).
+    required: false
+
+  predicate_signature:
+    description: |
+      sign_attestation: optional extra signature on the SBOM itself:
+      none (default), embedded (CycloneDX, AI-SBOM) or detached (CycloneDX, SPDX).
+    required: false
+
+  predicate_signature_file:
+    description: |
+      verify_attestation: the detached SBOM signature file written by
+      sign_attestation in detached mode. Only needed for detached mode.
+    required: false
+
   secure_sbom_api_url:
     description: 'Optional Secure SBOM API base URL. Defaults to production.'
     required: false
@@ -83,6 +135,20 @@ inputs:
     required: false
     default: 'false'
 
+outputs:
+  attestation_file:
+    description: 'sign_attestation: path of the written attestation.'
+  predicate_signature_file:
+    description: 'sign_attestation (detached mode): path of the detached SBOM signature.'
+  statement_sha256:
+    description: 'sign_attestation / verify_attestation: SHA-256 of the signed statement.'
+  subject_digest:
+    description: 'sign_attestation / verify_attestation: the artifact SHA-256 that was signed or checked.'
+  verified:
+    description: 'verify_attestation: true or false.'
+  verification_code:
+    description: 'verify_attestation: why verification failed (for example subject_mismatch or signature_invalid).'
+
 runs:
   using: 'docker'
   image: 'docker://ghcr.io/shiftleftcyber/secure-sbom-action:v2'
@@ -95,6 +161,13 @@ runs:
     DIGEST_HASH_ALGORITHM: ${{ inputs.digest_hash_algorithm }}
     SECURE_SBOM_API_URL: ${{ inputs.secure_sbom_api_url || inputs.api_url }}
     SECURE_SBOM_USE_V1_API: ${{ inputs.secure_sbom_use_v1_api }}
+    ARTIFACT_FILE: ${{ inputs.artifact_file }}
+    ATTESTATION_SUBJECT_NAME: ${{ inputs.attestation_subject_name }}
+    ATTESTATION_SUBJECT_DIGEST: ${{ inputs.attestation_subject_digest }}
+    EXPECTED_DIGEST: ${{ inputs.expected_digest }}
+    ATTESTATION_FILE: ${{ inputs.attestation_file }}
+    PREDICATE_SIGNATURE: ${{ inputs.predicate_signature }}
+    PREDICATE_SIGNATURE_FILE: ${{ inputs.predicate_signature_file }}
 
 branding:
   icon: 'shield'
