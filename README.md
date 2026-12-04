@@ -13,6 +13,7 @@ This enables organizations to cryptographically attest to the integrity of SBOMs
 - Sign SBOMs using SecureSBOM managed keys
 - Verify signed SBOMs during CI/CD
 - Sign cryptographic digests when sending full SBOMs is not practical
+- Sign and verify SBOM attestations that bind an SBOM to the exact artifact it describes
 - Supports CycloneDX SBOMs
 - Supports v1 and v2 SecureSBOM APIs
 - Backwards compatible with legacy inputs
@@ -90,17 +91,80 @@ GitHub Workflow
     digest: ${{ steps.generate_digest.outputs.digest }}
 ```
 
+## Sign an SBOM Attestation
+
+An attestation signs the SBOM together with the SHA-256 digest of the artifact
+it describes, so a valid SBOM cannot be presented beside the wrong release.
+It needs an **attestation key** (`key_type: "attestation"`). A standard signing
+key is rejected with `key_purpose_mismatch`.
+
+```yaml
+- name: Sign SBOM Attestation
+  id: attest
+  uses: shiftleftcyber/secure-sbom-action@v2
+  with:
+    secure_sbom_api_key: ${{ secrets.SECURE_SBOM_API_KEY }}
+    secure_sbom_signing_key_id: ${{ vars.SECURE_SBOM_ATTESTATION_KEY_ID }}
+    secure_sbom_action: sign_attestation
+    sbom_file: target/app.cdx.json
+    artifact_file: target/app.jar          # hashed for the subject digest
+    # attestation_subject_name: app.jar    # defaults to the artifact file name
+    # attestation_subject_digest: <sha256> # instead of artifact_file, e.g. an image digest
+    # predicate_signature: none            # none (default), embedded or detached
+
+- run: echo "Attestation written to ${{ steps.attest.outputs.attestation_file }}"
+```
+
+## Verify an SBOM Attestation
+
+Verify against the artifact **you** are about to use. The step fails when the
+attestation does not verify, and `verification_code` says why
+(for example `subject_mismatch` for a different artifact, or
+`signature_invalid` for a changed attestation).
+
+```yaml
+- name: Verify SBOM Attestation
+  id: verify
+  uses: shiftleftcyber/secure-sbom-action@v2
+  with:
+    secure_sbom_api_key: ${{ secrets.SECURE_SBOM_API_KEY }}
+    secure_sbom_signing_key_id: ${{ vars.SECURE_SBOM_ATTESTATION_KEY_ID }}
+    secure_sbom_action: verify_attestation
+    attestation_file: target/app.cdx.attestation.json
+    artifact_file: target/app.jar          # or expected_digest: <sha256>
+```
+
 # Inputs
 
 | Name                         | Description                                         | Required                         |
 | ---------------------------- | --------------------------------------------------- | -------------------------------- |
 | `secure_sbom_api_key`        | Preferred API key for SecureSBOM authentication     | ✅                                |
 | `secure_sbom_signing_key_id` | Preferred key ID used for signing or verifying      | ✅                                |
-| `secure_sbom_action`         | Action to perform (`sign`, `verify`, `sign_digest`) | ❌ (default `sign`)               |
-| `sbom_file`                  | Path to SBOM file for signing or verification       | Required for `sign` and `verify` |
+| `secure_sbom_action`         | Action to perform (`sign`, `verify`, `sign_digest`, `sign_attestation`, `verify_attestation`) | ❌ (default `sign`)               |
+| `sbom_file`                  | Path to SBOM file for signing or verification       | Required for `sign`, `verify` and `sign_attestation` |
 | `digest`                     | Base64 encoded SHA256 digest                        | Required for `sign_digest`       |
+| `artifact_file`              | Artifact to hash for the attestation subject (sign) or expected digest (verify) | `sign_attestation` / `verify_attestation`: this or a digest |
+| `attestation_subject_name`   | Artifact name (defaults to the `artifact_file` name) | `sign_attestation` with `attestation_subject_digest` |
+| `attestation_subject_digest` | Artifact SHA-256, 64 hex characters                 | `sign_attestation`: this or `artifact_file` |
+| `expected_digest`            | SHA-256 of the artifact you are about to use        | `verify_attestation`: this or `artifact_file` |
+| `attestation_file`           | Attestation output (sign) or input (verify)          | Required for `verify_attestation` |
+| `predicate_signature`        | Extra SBOM signature: `none` (default), `embedded`, `detached` | ❌ |
+| `predicate_signature_file`   | Detached SBOM signature file (detached mode only)   | ❌ |
 | `secure_sbom_api_url`        | Optional SecureSBOM API base URL                    | ❌                                |
 | `secure_sbom_use_v1_api`     | Use legacy v1 SBOM API instead of v2                | ❌                                |
+
+# Outputs
+
+Set by `sign_attestation` and `verify_attestation`:
+
+| Name                       | Description                                                         |
+| -------------------------- | ------------------------------------------------------------------- |
+| `attestation_file`         | Path of the written attestation (sign)                              |
+| `predicate_signature_file` | Path of the detached SBOM signature (sign, detached mode)           |
+| `statement_sha256`         | SHA-256 of the signed statement; the same value on sign and verify |
+| `subject_digest`           | The artifact SHA-256 that was signed or checked                     |
+| `verified`                 | `true` or `false` (verify)                                          |
+| `verification_code`        | Why verification failed, for example `subject_mismatch` (verify)    |
 
 # Deprecated Inputs (Still Supported)
 
@@ -134,6 +198,19 @@ When signing SBOMs, the action produces:
 Example:
 
 `sbom.json → sbom.signed.json`
+
+When signing attestations, the action writes the attestation (a DSSE envelope)
+to `attestation_file`, or by default:
+
+`<input>.attestation.json`
+
+Example:
+
+`app.cdx.json → app.cdx.attestation.json`
+
+In `detached` mode it also writes the SBOM signature to
+`<attestation>.predicate-signature`; pass it to `verify_attestation` as
+`predicate_signature_file`.
 
 # SecureSBOM Platform
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,6 +17,9 @@ const (
 	ActionVerifySBOM Action = "verify_sbom"
 	ActionVerify     Action = "verify"
 	ActionSignDigest Action = "sign_digest"
+
+	ActionSignAttestation   Action = "sign_attestation"
+	ActionVerifyAttestation Action = "verify_attestation"
 )
 
 type RunOptions struct {
@@ -27,6 +31,16 @@ type RunOptions struct {
 	Digest           string
 	DigestHash       string
 	UseV1API         bool
+
+	// Attestation options.
+	ArtifactFile           string // hashed for the subject (sign) or expected (verify) digest
+	SubjectName            string // sign: artifact name; defaults to the artifact file name
+	SubjectDigest          string // sign: artifact sha256 hex, instead of ArtifactFile
+	ExpectedDigest         string // verify: artifact sha256 hex, instead of ArtifactFile
+	AttestationFile        string // sign: output path; verify: input path
+	PredicateSignature     string // sign: none (default), embedded or detached
+	PredicateSignatureFile string // verify: detached SBOM signature file
+	GitHubOutputPath       string // $GITHUB_OUTPUT, when set
 }
 
 func (o RunOptions) APIVersion() string {
@@ -117,6 +131,11 @@ func LoadRunOptionsFromEnv(logger *log.Logger) (*RunOptions, error) {
 		)
 	}
 
+	if opts.Action.IsAttestation() {
+		loadAttestationOptions(resolver, &opts, &errs)
+	}
+	opts.GitHubOutputPath = resolver.Optional("GITHUB_OUTPUT", "")
+
 	opts.UseV1API = resolver.OptionalBool(
 		"SECURE_SBOM_USE_V1_API",
 		false,
@@ -184,16 +203,85 @@ func (r *EnvResolver) Require(newName string, oldName string, errs *[]string) st
 
 func (a Action) IsValid() bool {
 	switch a {
-	case ActionSignSBOM, ActionSign, ActionVerifySBOM, ActionVerify, ActionSignDigest:
+	case ActionSignSBOM, ActionSign, ActionVerifySBOM, ActionVerify, ActionSignDigest,
+		ActionSignAttestation, ActionVerifyAttestation:
 		return true
 	default:
 		return false
 	}
 }
 
+// IsAttestation reports whether the action signs or verifies an attestation.
+func (a Action) IsAttestation() bool {
+	return a == ActionSignAttestation || a == ActionVerifyAttestation
+}
+
+// loadAttestationOptions reads and validates the attestation inputs.
+func loadAttestationOptions(r *EnvResolver, opts *RunOptions, errs *[]string) {
+	opts.ArtifactFile = r.Optional("ARTIFACT_FILE", "")
+	opts.AttestationFile = r.Optional("ATTESTATION_FILE", "")
+
+	if opts.Action == ActionSignAttestation {
+		opts.SubjectName = r.Optional("ATTESTATION_SUBJECT_NAME", "")
+		opts.SubjectDigest = normalizeDigest(r.Optional("ATTESTATION_SUBJECT_DIGEST", ""))
+		opts.PredicateSignature = strings.ToLower(r.Optional("PREDICATE_SIGNATURE", ""))
+
+		checkOneDigestSource(opts.SubjectDigest, opts.ArtifactFile, "ATTESTATION_SUBJECT_DIGEST", errs)
+		if opts.SubjectName == "" {
+			if opts.ArtifactFile == "" {
+				*errs = append(*errs, "missing required environment variable ATTESTATION_SUBJECT_NAME (or set ARTIFACT_FILE to use its file name)")
+			} else {
+				opts.SubjectName = filepath.Base(opts.ArtifactFile)
+			}
+		}
+		switch opts.PredicateSignature {
+		case "", "none", "embedded", "detached":
+		default:
+			*errs = append(*errs, fmt.Sprintf("invalid PREDICATE_SIGNATURE %q: must be none, embedded or detached", opts.PredicateSignature))
+		}
+		return
+	}
+
+	opts.ExpectedDigest = normalizeDigest(r.Optional("EXPECTED_DIGEST", ""))
+	opts.PredicateSignatureFile = r.Optional("PREDICATE_SIGNATURE_FILE", "")
+	checkOneDigestSource(opts.ExpectedDigest, opts.ArtifactFile, "EXPECTED_DIGEST", errs)
+	if opts.AttestationFile == "" {
+		*errs = append(*errs, "missing required environment variable ATTESTATION_FILE")
+	}
+}
+
+// checkOneDigestSource requires exactly one of a sha256 hex digest or an
+// artifact file to hash.
+func checkOneDigestSource(digest, artifact, name string, errs *[]string) {
+	switch {
+	case digest != "" && artifact != "":
+		*errs = append(*errs, fmt.Sprintf("set either %s or ARTIFACT_FILE, not both", name))
+	case digest == "" && artifact == "":
+		*errs = append(*errs, fmt.Sprintf("missing required environment variable %s or ARTIFACT_FILE", name))
+	case digest != "" && !isSHA256Hex(digest):
+		*errs = append(*errs, fmt.Sprintf("invalid %s: must be a sha256 digest (64 hex characters)", name))
+	}
+}
+
+func normalizeDigest(v string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(v), "sha256:"))
+}
+
+func isSHA256Hex(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (a Action) RequiresSBOMFile() bool {
 	switch a {
-	case ActionSignSBOM, ActionSign, ActionVerifySBOM, ActionVerify:
+	case ActionSignSBOM, ActionSign, ActionVerifySBOM, ActionVerify, ActionSignAttestation:
 		return true
 	default:
 		return false
@@ -206,7 +294,8 @@ func (a Action) RequiresDigest() bool {
 
 func (a Action) RequiresSigningKeyID() bool {
 	switch a {
-	case ActionSignSBOM, ActionSign, ActionSignDigest, ActionVerifySBOM, ActionVerify:
+	case ActionSignSBOM, ActionSign, ActionSignDigest, ActionVerifySBOM, ActionVerify,
+		ActionSignAttestation, ActionVerifyAttestation:
 		return true
 	default:
 		return false
@@ -220,5 +309,7 @@ func validActionStrings() []string {
 		string(ActionVerifySBOM),
 		string(ActionVerify),
 		string(ActionSignDigest),
+		string(ActionSignAttestation),
+		string(ActionVerifyAttestation),
 	}
 }

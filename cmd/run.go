@@ -31,6 +31,10 @@ func run(opts RunOptions, client HTTPClient) error {
 		client = http.DefaultClient
 	}
 
+	if opts.Action.IsAttestation() {
+		return runAttestation(opts, client)
+	}
+
 	endpoint, err := buildEndpoint(opts)
 	if err != nil {
 		return err
